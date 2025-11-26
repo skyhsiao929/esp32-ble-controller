@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 藍牙控制 (Web BLE)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        // 設定 Tailwind 配置
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3b82f6',
+                        success: '#10b981',
+                        danger: '#ef4444',
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center p-6 font-sans">
+
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden">
+        <div class="bg-slate-800 p-6 text-center">
+            <h1 class="text-2xl font-bold text-white">ESP32 藍牙控制</h1>
+            <p class="text-slate-400 text-sm mt-1">iOS 請使用 Bluefy 瀏覽器開啟</p>
+        </div>
+
+        <div class="p-6 space-y-6">
+            
+            <!-- 狀態顯示 -->
+            <div class="flex justify-between items-center bg-gray-50 p-4 rounded-xl">
+                <div>
+                    <p class="text-xs text-gray-500 uppercase font-bold tracking-wider">連線狀態</p>
+                    <p id="statusText" class="text-lg font-bold text-red-500">未連線</p>
+                </div>
+                <div id="statusDot" class="w-3 h-3 rounded-full bg-red-500 animate-pulse"></div>
+            </div>
+
+            <!-- 操作按鈕 -->
+            <button id="connectBtn" onclick="toggleConnection()" class="w-full py-4 bg-primary hover:bg-blue-600 text-white font-bold rounded-xl transition shadow-lg shadow-blue-500/30 flex items-center justify-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+                <span>掃描並連線</span>
+            </button>
+
+            <!-- 控制面板 (預設隱藏) -->
+            <div id="controlPanel" class="hidden space-y-4 pt-4 border-t border-gray-100">
+                <p class="text-center text-gray-600 font-medium">燈光控制</p>
+                
+                <button id="toggleLightBtn" onclick="toggleLight()" class="w-full py-6 bg-gray-200 text-gray-400 font-extrabold text-2xl rounded-2xl transition-all duration-300 shadow-inner">
+                    關閉
+                </button>
+            </div>
+
+            <!-- 日誌區域 -->
+            <div class="bg-slate-900 rounded-xl p-4 h-48 overflow-y-auto font-mono text-xs">
+                <div id="logger" class="space-y-1 text-green-400">
+                    <p class="opacity-50">> 等待操作...</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 設定區 (必須與 ESP32 一致) ---
+        // 注意：Web Bluetooth 要求 UUID 為小寫
+        const SERVICE_UUID = '0000ffe0-0000-1000-8000-00805f9b34fb';
+        const CHAR_UUID = '0000ffe1-0000-1000-8000-00805f9b34fb';
+        const DEVICE_NAME_PREFIX = 'ESP32'; 
+
+        // --- 變數 ---
+        let bluetoothDevice;
+        let ledCharacteristic;
+        let isLightOn = false;
+
+        // --- UI 元素 ---
+        const statusText = document.getElementById('statusText');
+        const statusDot = document.getElementById('statusDot');
+        const connectBtn = document.getElementById('connectBtn');
+        const controlPanel = document.getElementById('controlPanel');
+        const toggleLightBtn = document.getElementById('toggleLightBtn');
+        const logger = document.getElementById('logger');
+
+        // 日誌功能
+        function log(msg) {
+            const p = document.createElement('p');
+            const time = new Date().toLocaleTimeString();
+            p.textContent = `[${time}] ${msg}`;
+            logger.prepend(p);
+        }
+
+        // 更新連線狀態 UI
+        function updateConnectionUI(connected) {
+            if (connected) {
+                statusText.textContent = "已連線";
+                statusText.className = "text-lg font-bold text-success";
+                statusDot.className = "w-3 h-3 rounded-full bg-success shadow-[0_0_10px_#10b981]";
+                connectBtn.innerHTML = "<span>斷開連線</span>";
+                connectBtn.className = "w-full py-4 bg-red-500 hover:bg-red-600 text-white font-bold rounded-xl transition shadow-lg shadow-red-500/30";
+                controlPanel.classList.remove('hidden');
+            } else {
+                statusText.textContent = "未連線";
+                statusText.className = "text-lg font-bold text-red-500";
+                statusDot.className = "w-3 h-3 rounded-full bg-red-500";
+                connectBtn.innerHTML = `
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 inline mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                    <span>掃描並連線</span>`;
+                connectBtn.className = "w-full py-4 bg-primary hover:bg-blue-600 text-white font-bold rounded-xl transition shadow-lg shadow-blue-500/30 flex items-center justify-center gap-2";
+                controlPanel.classList.add('hidden');
+            }
+        }
+
+        // 開關按鈕 UI 更新
+        function updateLightUI(isOn) {
+            isLightOn = isOn;
+            if (isOn) {
+                toggleLightBtn.textContent = "開啟";
+                toggleLightBtn.className = "w-full py-6 bg-yellow-400 text-yellow-900 font-extrabold text-2xl rounded-2xl transition-all duration-300 shadow-[0_0_20px_rgba(250,204,21,0.6)] transform scale-[1.02]";
+            } else {
+                toggleLightBtn.textContent = "關閉";
+                toggleLightBtn.className = "w-full py-6 bg-slate-200 text-slate-400 font-extrabold text-2xl rounded-2xl transition-all duration-300 shadow-inner";
+            }
+        }
+
+        // --- 核心邏輯 ---
+
+        async function toggleConnection() {
+            if (bluetoothDevice && bluetoothDevice.gatt.connected) {
+                disconnect();
+            } else {
+                connect();
+            }
+        }
+
+        async function connect() {
+            try {
+                log('開始掃描裝置...');
+                
+                // 1. 請求裝置 (這是瀏覽器安全要求，必須由用戶手勢觸發)
+                bluetoothDevice = await navigator.bluetooth.requestDevice({
+                    // acceptAllDevices: true, // Bluefy 有時不支援 filters，如果掃不到可以打開這個試試
+                    filters: [{ namePrefix: DEVICE_NAME_PREFIX }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                log(`選定裝置: ${bluetoothDevice.name}`);
+                
+                bluetoothDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+                // 2. 連線 GATT Server
+                log('連線中...');
+                const server = await bluetoothDevice.gatt.connect();
+                
+                // 3. 獲取 Service
+                log('獲取服務...');
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                
+                // 4. 獲取 Characteristic
+                log('獲取特徵...');
+                ledCharacteristic = await service.getCharacteristic(CHAR_UUID);
+
+                log('連線成功！');
+                updateConnectionUI(true);
+
+            } catch (error) {
+                log(`連線失敗: ${error}`);
+                console.error(error);
+            }
+        }
+
+        function disconnect() {
+            if (bluetoothDevice && bluetoothDevice.gatt.connected) {
+                bluetoothDevice.gatt.disconnect();
+            }
+        }
+
+        function onDisconnected() {
+            log('裝置已斷線');
+            updateConnectionUI(false);
+            ledCharacteristic = null;
+            bluetoothDevice = null;
+        }
+
+        async function toggleLight() {
+            if (!ledCharacteristic) return;
+
+            const newState = !isLightOn;
+            // 準備指令 (1 或 0)
+            const command = newState ? '1' : '0';
+            // 將字串轉為 Uint8Array (Web Bluetooth 格式)
+            const encoder = new TextEncoder();
+            const data = encoder.encode(command);
+
+            try {
+                await ledCharacteristic.writeValue(data);
+                log(`發送指令: ${command} (${newState ? '開' : '關'})`);
+                updateLightUI(newState);
+            } catch (error) {
+                log(`寫入失敗: ${error}`);
+            }
+        }
+    </script>
+</body>
+</html>
